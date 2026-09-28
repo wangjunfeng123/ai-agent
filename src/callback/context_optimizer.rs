@@ -7,7 +7,9 @@ pub mod sliding_window;
 pub mod summarization;
 
 use crate::{
-    agent::{ExecutionContext, callback::BeforeLlmCallback, llm_request::LlmRequest},
+    agent::{
+        ExecutionContext, callback::BeforeLlmCallback, event::ToolCall, llm_request::LlmRequest,
+    },
     callback::context_optimizer::{compaction::Compaction, summarization::Summarization},
 };
 
@@ -95,9 +97,9 @@ pub fn count_token(_model: &str, request: &LlmRequest) -> usize {
             crate::agent::ContentItem::Message { content, .. } => {
                 bpe.encode_ordinary(content).len()
             }
-            crate::agent::ContentItem::ToolCall {
+            crate::agent::ContentItem::ToolCall(ToolCall {
                 name, arguments, ..
-            } => {
+            }) => {
                 bpe.encode_ordinary(name).len() + bpe.encode_ordinary(&arguments.to_string()).len()
             }
             crate::agent::ContentItem::ToolResult { content, .. } => {

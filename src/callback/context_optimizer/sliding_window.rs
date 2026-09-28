@@ -1,5 +1,8 @@
 use crate::{
-    agent::{ContentItem, ExecutionContext, callback::BeforeLlmCallback, llm_request::LlmRequest},
+    agent::{
+        ContentItem, ExecutionContext, callback::BeforeLlmCallback, event::ToolCall,
+        llm_request::LlmRequest,
+    },
     callback::context_optimizer::count_token,
 };
 
@@ -55,7 +58,7 @@ impl BeforeLlmCallback for SlidingWindow {
             to_drop[idx] = true;
             dropped_tokens += token_of(&self.model, &request.constents[idx]);
             // 若是 ToolCall，同步标记配对的 ToolResult
-            if let ContentItem::ToolCall { tool_call_id, .. } = &request.constents[idx] {
+            if let ContentItem::ToolCall(ToolCall { tool_call_id, .. }) = &request.constents[idx] {
                 if let Some(pos) = request.constents[idx + 1..].iter().position(|item| {
                     matches!(item, ContentItem::ToolResult { tool_call_id: id, .. }
                             if id == tool_call_id)

@@ -3,7 +3,7 @@ use async_openai::types::chat::{
 };
 use serde_json::Value;
 
-use crate::agent::{ContentItem, ExecutionContext, llm_request::LlmRequest};
+use crate::agent::{ContentItem, ExecutionContext, event::ToolCall, llm_request::LlmRequest};
 
 /// 上下文优化；第三种方式汇总
 ///
@@ -117,9 +117,9 @@ impl Summarization {
 fn content_item_to_text(item: &ContentItem) -> String {
     match item {
         ContentItem::Message { role, content } => format!("[{role}]: {content}"),
-        ContentItem::ToolCall {
+        ContentItem::ToolCall(ToolCall {
             name, arguments, ..
-        } => format!("[tool_call] {name}({arguments})"),
+        }) => format!("[tool_call] {name}({arguments})"),
         ContentItem::ToolResult {
             name,
             status,

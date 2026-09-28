@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::{
-    agent::{ExecutionContext, ToolResultStatus, callback::AfterToolCallBack},
+    agent::{ExecutionContext, ToolResultStatus, callback::AfterToolCallBack, event::ToolCall},
     knowledge_base::{chunk::fixed_length_chunking, search::vector_search},
 };
 
@@ -72,11 +72,11 @@ fn extract_query(context: &ExecutionContext, tool_call_id: &str) -> Option<Strin
         .iter()
         .flat_map(|event| &event.content)
         .find_map(|item| match item {
-            crate::agent::ContentItem::ToolCall {
+            crate::agent::ContentItem::ToolCall(ToolCall {
                 tool_call_id: id,
                 name,
                 arguments,
-            } if id == tool_call_id && name == "web_search" => arguments
+            }) if id == tool_call_id && name == "web_search" => arguments
                 .get("query")
                 .and_then(Value::as_str)
                 .map(str::to_owned),

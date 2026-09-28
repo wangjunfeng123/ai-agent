@@ -15,6 +15,7 @@ use crate::{
     agent::{
         ContentItem, Event, ExecutionContext, ToolResultStatus,
         callback::{AfterToolCallBack, BeforeLlmCallback, BeforeToolCallBack, ToolCallView},
+        event::ToolCall,
         llm_request::LlmRequest,
     },
     content::FINAL_ANSWER,
@@ -387,11 +388,11 @@ impl Agent {
                     };
                     messages.push(message);
                 }
-                ContentItem::ToolCall {
+                ContentItem::ToolCall(ToolCall {
                     tool_call_id,
                     name,
                     arguments,
-                } => {
+                }) => {
                     let tool_call =
                         ChatCompletionMessageToolCalls::Function(ChatCompletionMessageToolCall {
                             id: tool_call_id.clone(),
@@ -444,11 +445,11 @@ impl Agent {
             if let ChatCompletionMessageToolCalls::Function(fun) = tool_call {
                 let arguments: serde_json::Value = serde_json::from_str(&fun.function.arguments)
                     .unwrap_or(serde_json::Value::Null);
-                call_items.push(ContentItem::ToolCall {
+                call_items.push(ContentItem::ToolCall(ToolCall {
                     tool_call_id: fun.id.clone(),
                     name: fun.function.name.clone(),
                     arguments,
-                });
+                }));
             }
         }
         context.add_event(Event::new(
