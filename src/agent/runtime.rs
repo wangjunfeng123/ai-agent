@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_openai::types::chat::{
     ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
@@ -10,11 +10,13 @@ use async_openai::types::chat::{
 };
 use backon::{ExponentialBuilder, Retryable};
 use schemars::JsonSchema;
+use serde_json::Value;
 
 use crate::{
     agent::{
         ContentItem, Event, ExecutionContext, ToolResultStatus,
         callback::{AfterToolCallBack, BeforeLlmCallback, BeforeToolCallBack, ToolCallView},
+        confirmation::{PendingToolCall, ToolConfirmation},
         event::ToolCall,
         llm_request::LlmRequest,
     },
@@ -23,10 +25,20 @@ use crate::{
     tools::ToolBox,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentStatus {
+    // 完成
+    Complete,
+    // 等待确认
+    PendingConfirmation,
+}
+
 #[derive(Debug)]
 pub struct AgentResult {
-    pub output: String,
+    pub output: Option<String>,
     pub context: ExecutionContext,
+    pub status: AgentStatus,
+    pub pending_tool_calls: Vec<PendingToolCall>,
 }
 
 // 结构化输出，方便让程序能解析
@@ -37,6 +49,7 @@ pub struct AgentResult {
 pub struct StructuredAgentResult<T> {
     pub output: T,
     pub context: ExecutionContext,
+    pub status: AgentStatus,
 }
 
 pub struct Agent {
@@ -100,19 +113,34 @@ impl Agent {
         self
     }
 
-    pub async fn run(&self, user_input: &str, session_id: &str) -> anyhow::Result<AgentResult> {
+    pub async fn run(
+        &self,
+        user_input: Option<&str>,
+        session_id: &str,
+        tool_confirmations: Option<Vec<ToolConfirmation>>,
+    ) -> anyhow::Result<AgentResult> {
         let session = self.session_manager.get_or_create(session_id, None).await?;
         let mut context = ExecutionContext::new(session);
 
         // 0. 用户请求保存到events
-        context.add_event(Event::new(
-            context.execution_id.clone(),
-            "user".to_string(),
-            vec![ContentItem::Message {
-                role: "user".to_string(),
-                content: user_input.to_string(),
-            }],
-        ));
+        if let Some(user_input) = user_input {
+            context.add_event(Event::new(
+                context.execution_id.clone(),
+                "user".to_string(),
+                vec![ContentItem::Message {
+                    role: "user".to_string(),
+                    content: user_input.to_string(),
+                }],
+            ));
+        }
+
+        // 工具调用结果存入state
+        if let Some(confirmations) = tool_confirmations {
+            let value = serde_json::to_value(confirmations)?;
+            context
+                .state_mut()
+                .insert("tool_confirmations".to_string(), value);
+        }
 
         let client = async_openai::Client::new();
 
@@ -136,7 +164,7 @@ impl Agent {
                 );
             }
 
-            let llm_request = self.prepare_llm_request(&mut context).await;
+            let llm_request = self.prepare_llm_request(&mut context).await?;
             let messages = self.build_message(&llm_request)?;
 
             let request = CreateChatCompletionRequestArgs::default()
@@ -175,6 +203,18 @@ impl Agent {
             if let Some(tool_calls) = msg.tool_calls {
                 self.record_tool_calls(&mut context, &tool_calls);
                 self.execute_tool_calls(&mut context, &tool_calls).await;
+                if let Some(raw_pending) = context.state_mut().get("pending_tool_calls").cloned() {
+                    let pending_tool_calls: Vec<PendingToolCall> =
+                        serde_json::from_value(raw_pending)?;
+                    self.session_manager.save(context.session.clone()).await?;
+
+                    return Ok(AgentResult {
+                        output: None,
+                        context,
+                        status: AgentStatus::PendingConfirmation,
+                        pending_tool_calls,
+                    });
+                }
             } else {
                 // 程序进入这个分支，收尾
                 let content = msg
@@ -193,8 +233,10 @@ impl Agent {
                 self.session_manager.save(context.session.clone()).await?;
 
                 return Ok(AgentResult {
-                    output: content,
+                    output: Some(content),
                     context,
+                    status: AgentStatus::Complete,
+                    pending_tool_calls: Vec::new(),
                 });
             }
             context.increment_step();
@@ -248,7 +290,7 @@ impl Agent {
                 );
             }
 
-            let llm_request = self.prepare_llm_request(&mut context).await;
+            let llm_request = self.prepare_llm_request(&mut context).await?;
             let messages = self.build_message(&llm_request)?;
 
             let request = CreateChatCompletionRequestArgs::default()
@@ -320,6 +362,7 @@ impl Agent {
                 return Ok(StructuredAgentResult {
                     output: parsed,
                     context,
+                    status: AgentStatus::Complete,
                 });
             } else {
                 self.execute_tool_calls(&mut context, &tool_calls).await;
@@ -330,7 +373,27 @@ impl Agent {
 
     /// 构建llmrequest,这个方法主要是用于大模型调用前上下文的精简压缩，
     /// 防止上下文越搞越大，无法管理；
-    async fn prepare_llm_request(&self, context: &mut ExecutionContext) -> LlmRequest {
+    async fn prepare_llm_request(
+        &self,
+        context: &mut ExecutionContext,
+    ) -> anyhow::Result<LlmRequest> {
+        if let (Some(raw_pending), Some(raw_confirmations)) = (
+            context.state_mut().remove("pending_tool_calls"),
+            context.state_mut().remove("tool_confirmations"),
+        ) {
+            let confirmation_result = self
+                .process_confirmations(context, raw_pending, raw_confirmations)
+                .await?;
+
+            if !confirmation_result.is_empty() {
+                context.add_event(Event::new(
+                    context.execution_id.clone(),
+                    "tool",
+                    confirmation_result,
+                ));
+            }
+        }
+
         let mut request = LlmRequest {
             instructions: Vec::new(),
             constents: context
@@ -343,7 +406,77 @@ impl Agent {
             // 执行回调，可能会压缩request中的数据
             cb.call(context, &mut request).await;
         }
-        request
+        Ok(request)
+    }
+
+    async fn process_confirmations(
+        &self,
+        context: &mut ExecutionContext,
+        raw_pending: serde_json::Value,
+        raw_confirmations: serde_json::Value,
+    ) -> anyhow::Result<Vec<ContentItem>> {
+        let pending_calls: Vec<PendingToolCall> = serde_json::from_value(raw_pending)?;
+        let confirmations: Vec<ToolConfirmation> = serde_json::from_value(raw_confirmations)?;
+        let confirmation_map: HashMap<String, ToolConfirmation> = confirmations
+            .into_iter()
+            .map(|c| (c.tool_call_id.clone(), c))
+            .collect();
+
+        let mut result = Vec::with_capacity(pending_calls.len());
+
+        for pending in pending_calls {
+            let tool_call_id = pending.tool_call.tool_call_id;
+            let name = pending.tool_call.name;
+            let confirmation = confirmation_map.get(&name);
+
+            let (status, content) = match confirmation {
+                Some(c) if c.approved => {
+                    let mut arguments = pending
+                        .tool_call
+                        .arguments
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(overrides) = &c.modified_arguments {
+                        arguments.extend(overrides.clone());
+                    }
+                    let args_json = Value::Object(arguments).to_string();
+
+                    match self.toolbox.get(&name) {
+                        Some(tool) => match tool.execute(&args_json, context).await {
+                            Ok(ret) => (ToolResultStatus::Success, ret),
+                            Err(err) => (
+                                ToolResultStatus::Error,
+                                format!("Tool execution error:{err}"),
+                            ),
+                        },
+                        None => (
+                            ToolResultStatus::Error,
+                            format!("tool execution error :unknow tool {name}"),
+                        ),
+                    }
+                }
+                Some(c) => {
+                    let reason = c
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "tool execution was rejected by user.".to_string());
+                    (ToolResultStatus::Error, reason)
+                }
+                None => (
+                    ToolResultStatus::Error,
+                    format!("tool execution was not approved"),
+                ),
+            };
+            result.push(ContentItem::ToolResult {
+                tool_call_id,
+                name,
+                status,
+                content,
+            });
+        }
+
+        Ok(result)
     }
 
     /// 构建上下文中的messages，组装到对应的request
@@ -466,6 +599,8 @@ impl Agent {
         tool_calls: &[ChatCompletionMessageToolCalls],
     ) {
         let mut result_items = Vec::new();
+        let mut pending_tool_calls: Vec<PendingToolCall> = Vec::new();
+
         for tool_call in tool_calls {
             // 是方法调用的执行相关逻辑
             if let ChatCompletionMessageToolCalls::Function(fun) = tool_call {
@@ -473,6 +608,23 @@ impl Agent {
                 let arg = &fun.function.arguments;
 
                 tracing::info!("tool call function_name={name},arg={arg}");
+                let arguments_val: Value = serde_json::from_str(arg).unwrap_or(Value::Null);
+
+                // 暂停的工具调用
+                if let Some(tool) = self.toolbox.get(name) {
+                    if tool.require_confirmation() {
+                        tracing::info!("tool call requires confirmation :{name}");
+                        pending_tool_calls.push(PendingToolCall {
+                            tool_call: ToolCall {
+                                tool_call_id: fun.id.clone(),
+                                name: name.clone(),
+                                arguments: arguments_val.clone(),
+                            },
+                            confirmation_message: tool.get_confirmation_message(&arguments_val),
+                        });
+                        continue;
+                    }
+                }
 
                 let view = ToolCallView {
                     tool_call_id: &fun.id,
@@ -528,6 +680,14 @@ impl Agent {
                 });
             }
         }
+
+        if !pending_tool_calls.is_empty() {
+            let value = serde_json::to_value(&pending_tool_calls).unwrap_or(Value::Null);
+            context
+                .state_mut()
+                .insert("pending_tool_calls".to_string(), value);
+        }
+
         context.add_event(Event::new(
             context.execution_id.clone(),
             "tool",

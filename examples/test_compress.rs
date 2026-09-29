@@ -25,9 +25,13 @@ async fn main() -> anyhow::Result<()> {
         .with_max_step(5)
         .with_after_tool_callback(Arc::new(SearchCompressorCallback));
     let result = agent
-        .run("2026年女篮世界杯决赛比分是？", &Uuid::new_v4().to_string())
+        .run(
+            Some("2026年女篮世界杯决赛比分是？"),
+            &Uuid::new_v4().to_string(),
+            Some(Vec::new()),
+        )
         .await?;
-    tracing::info!("result = {}", result.output);
+    tracing::info!("result = {}", result.output.unwrap());
 
     anyhow::Ok(())
 }

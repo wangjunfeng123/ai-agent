@@ -19,7 +19,11 @@ async fn main() -> anyhow::Result<()> {
     let agent = ai_agent::agent::Agent::new(KIMI_K27_CODE_MODEL, instructions, Arc::new(tools))
         .with_max_step(10);
     let ret = agent
-        .run("1加上3乘以5等于多少", &Uuid::new_v4().to_string())
+        .run(
+            Some("1加上3乘以5等于多少"),
+            &Uuid::new_v4().to_string(),
+            Some(Vec::new()),
+        )
         .await?;
     tracing::info!("{:#?}", ret);
 

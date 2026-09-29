@@ -31,7 +31,11 @@ async fn main() -> anyhow::Result<()> {
     let tools = Arc::new(build_toolbox().await?);
     let agent = Agent::new(KIMI_K27_CODE_MODEL, Some(instructions), tools).with_max_step(8);
     let ret = agent
-        .run("2026年女篮世界杯决赛比分", &Uuid::new_v4().to_string())
+        .run(
+            Some("2026年女篮世界杯决赛比分"),
+            &Uuid::new_v4().to_string(),
+            Some(Vec::new()),
+        )
         .await?;
     tracing::info!("答案={:#?}", ret);
     tracing::info!(

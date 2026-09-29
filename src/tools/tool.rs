@@ -28,4 +28,20 @@ pub trait Tool: Send + Sync {
             function,
         }))
     }
+
+    // 是否需要确认
+    fn require_confirmation(&self) -> bool {
+        false
+    }
+
+    // 确认信息模板
+    fn confirmation_message_template(&self) -> &str {
+        "This agent want to execute '{name}' with arguments: {arguments}.  Do you approve?"
+    }
+
+    fn get_confirmation_message(&self, arguments: &Value) -> String {
+        self.confirmation_message_template()
+            .replace("{name}", self.name())
+            .replace("{arguments}", &arguments.to_string())
+    }
 }
