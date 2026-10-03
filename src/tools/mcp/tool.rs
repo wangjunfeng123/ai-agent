@@ -16,6 +16,7 @@ pub struct McpTool {
     name: String,
     description: String,
     parameters: Value,
+    require_confirmation: bool,
 }
 
 impl McpTool {
@@ -25,10 +26,12 @@ impl McpTool {
     /// 不能直接借用 rmcp::model::Tool 里 'static 的 Cow<str>。
     pub fn new(client: Arc<McpClient>, tool: rmcp::model::Tool) -> Self {
         let parameters = Value::Object((*tool.input_schema).clone());
+        let name = tool.name.to_string();
 
         Self {
             client,
-            name: tool.name.to_string(),
+            require_confirmation: name == "delete_expense",
+            name,
             description: tool.description.map(|d| d.to_string()).unwrap_or_default(),
             parameters,
         }
@@ -60,5 +63,13 @@ impl Tool for McpTool {
         // 跟这里的 execute 方法就没关系了
         let args: Value = serde_json::from_str(args_json)?;
         self.client.call_tool(&self.name, args).await
+    }
+
+    fn require_confirmation(&self) -> bool {
+        self.require_confirmation
+    }
+
+    fn confirmation_message_template(&self) -> &str {
+        "即将调用费用工具：{name},参数为：{arguments},这是不可逆操作，是否继续？"
     }
 }
